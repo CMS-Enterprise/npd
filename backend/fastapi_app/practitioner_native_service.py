@@ -312,29 +312,38 @@ def _build_order_by(sort_param: str | None) -> str:
     return "ORDER BY " + ", ".join(fields)
 
 
+# Names still in use come first, then former names: those marked old (6) or
+# maiden (7), or whose end_date has passed. Within each group, names sort by
+# use (usual before official), then the most recent start_date. FHIR R4
+# HumanName.use: a name is current unless it says it is temporary or old.
+# provider_view (V23) applies the same order.
+RELATED_NAMES_SQL = """
+    SELECT
+        itn.individual_id AS provider_id,
+        itn.prefix,
+        itn.first_name,
+        itn.middle_name,
+        itn.last_name,
+        itn.start_date,
+        itn.end_date,
+        itn.suffix,
+        itn.name_use_id,
+        fnu.value AS name_use_value
+    FROM individual_to_name itn
+    JOIN fhir_name_use fnu ON fnu.id = itn.name_use_id
+    WHERE itn.individual_id = ANY(%(provider_ids)s::uuid[])
+    ORDER BY itn.individual_id,
+             (itn.name_use_id IN (6, 7) OR COALESCE(itn.end_date < CURRENT_DATE, false)),
+             itn.name_use_id,
+             itn.start_date DESC NULLS LAST,
+             itn.last_name, itn.first_name, itn.middle_name
+"""
+
+
 def _fetch_related_names(provider_ids: list[Any]) -> dict[Any, list[dict[str, Any]]]:
     if not provider_ids:
         return {}
-    rows = fetch_all(
-        """
-        SELECT
-            itn.individual_id AS provider_id,
-            itn.prefix,
-            itn.first_name,
-            itn.middle_name,
-            itn.last_name,
-            itn.start_date,
-            itn.end_date,
-            itn.suffix,
-            itn.name_use_id,
-            fnu.value AS name_use_value
-        FROM individual_to_name itn
-        JOIN fhir_name_use fnu ON fnu.id = itn.name_use_id
-        WHERE itn.individual_id = ANY(%(provider_ids)s::uuid[])
-        ORDER BY itn.individual_id, itn.first_name, itn.middle_name, itn.last_name, itn.name_use_id
-        """,
-        {"provider_ids": provider_ids},
-    )
+    rows = fetch_all(RELATED_NAMES_SQL, {"provider_ids": provider_ids})
     grouped: dict[Any, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         grouped[row["provider_id"]].append(row)
